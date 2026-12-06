@@ -1,0 +1,2 @@
+typed: load events: 1, has content document: true
+untyped: load events: 1, has content document: true

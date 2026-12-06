@@ -456,6 +456,15 @@ void HTMLObjectElement::run_object_representation_handler_steps(Fetch::Infrastru
             }));
         }
 
+        // AD-HOC: For about:blank, the spec leaves the content navigable on its initial about:blank document, which
+        //         completely finished loading before it had a container to fire load at. So the load event never fires
+        //         at the element. Matching Chrome and Firefox, fire it here instead.
+        if (response.url().has_value() && url_matches_about_blank(*response.url())) {
+            queue_an_element_task(HTML::Task::Source::DOMManipulation, GC::create_function(GC::Heap::the(), GC::captures(*this), [](auto& self) {
+                self.dispatch_event(create_event_for_element(self, HTML::EventNames::load));
+            }));
+        }
+
         // The object element represents its content navigable.
         run_object_representation_completed_steps(Representation::ContentNavigable);
     }

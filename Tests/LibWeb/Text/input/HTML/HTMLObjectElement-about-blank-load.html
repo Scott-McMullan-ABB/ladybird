@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // An object element showing about:blank does not navigate its content navigable, but still fires a single load
+    // event, as other engines do.
+    asyncTest(async done => {
+        const results = [];
+        for (const [description, type, data] of [
+            ["typed", "text/html", "about:blank"],
+            ["untyped", "", "about:blank"],
+        ]) {
+            const object = document.createElement("object");
+            if (type)
+                object.type = type;
+            object.data = data;
+            let loadCount = 0;
+            results.push(new Promise(resolve => {
+                object.onload = () => {
+                    ++loadCount;
+                    // Leave time for a second load event to arrive.
+                    setTimeout(() => resolve(`${description}: load events: ${loadCount}, has content document: ${object.contentDocument !== null}`), 100);
+                };
+                object.onerror = () => resolve(`${description}: error`);
+            }));
+            document.body.appendChild(object);
+        }
+        for (const result of await Promise.all(results))
+            println(result);
+        done();
+    });
+</script>

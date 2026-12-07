@@ -751,6 +751,7 @@ void BrowserWindow::duplicate_tab(Tab& source_tab, Web::HTML::ActivateTab activa
     }
 
     auto& duplicate = create_new_tab(activate_tab, TabLocation::after_tab(source_tab));
+    m_tabs_container->tab_groups().did_open_tab_from(duplicate, source_tab);
     if (!history.has_value() || duplicate.view().restore_session_history_from_snapshot(history.release_value()).is_error())
         duplicate.navigate(fallback_url);
 }
@@ -956,7 +957,7 @@ void BrowserWindow::initialize_tab_view(Tab* tab)
         }
     });
 
-    tab->view().on_open_new_view = [this](auto activate_tab, Web::HTML::WebViewHints hints, u64 hub_view_id) {
+    tab->view().on_open_new_view = [this, opener = QPointer<Tab>(tab)](auto activate_tab, Web::HTML::WebViewHints hints, u64 hub_view_id) {
         if (hints.popup) {
             auto cascaded_configuration = Application::the().configuration_for_new_window();
             WindowConfiguration configuration {
@@ -967,7 +968,9 @@ void BrowserWindow::initialize_tab_view(Tab* tab)
             window.place_popup_window(hints, *screen());
             return;
         }
-        create_new_tab(activate_tab, hub_view_id);
+        auto& new_tab = create_new_tab(activate_tab, hub_view_id);
+        if (opener)
+            m_tabs_container->tab_groups().did_open_tab_from(new_tab, *opener);
     };
 }
 
@@ -986,6 +989,8 @@ void BrowserWindow::adopt_tab(Tab& tab, int index)
     index = constrain_insertion_index(index, tab.is_pinned());
 
     tab.set_window(*this);
+    // The tab's group stays behind in its old window.
+    tab.set_tab_group_id({});
     m_tabs_container->insert_tab(index, &tab, "New Tab");
     if (tab.is_loaded())
         tab.view().finish_window_move();
@@ -1204,6 +1209,7 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
     }
 
     auto* tab = m_tabs_container->tab(index);
+    auto closing_tab_of_group = m_tabs_container->tab_groups().will_close_tab(*tab);
     m_tabs_container->remove_tab(index);
     if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value()) {
         SessionStore::TabClosed closed {
@@ -1213,6 +1219,8 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
         };
         if (auto result = session().tab_closed(AK::move(closed)); result.is_error())
             dbgln("Unable to record the closed tab in the session store: {}", result.error());
+        else if (closing_tab_of_group.has_value() && keep_for_reopening == SessionStore::KeepForReopening::Yes)
+            TabGroups::did_close_tab(closing_tab_of_group.release_value());
         // NB: The view may still report its history until it's deleted, and reopening the tab reuses its id.
         tab->clear_session_tab_id();
     }
@@ -1260,6 +1268,7 @@ void BrowserWindow::discard_tab(Tab& tab)
     };
     auto* discarded_tab = new Tab(this, AK::move(deferred_tab));
     discarded_tab->set_needs_attention(tab.needs_attention());
+    discarded_tab->set_tab_group_id(tab.tab_group_id());
     // NB: The tab that stands in for the discarded one takes its place among the tabs that the window and other tabs
     //     refer to, such as the background tabs opened from the current tab, which new ones open after.
     for (auto& background_tab : m_background_tabs_from_current_tab) {
@@ -1380,6 +1389,7 @@ void BrowserWindow::pin_tab(Tab& tab, Optional<int> pinned_index)
     auto pinned_count = pinned_tab_count();
     auto destination = clamp(pinned_index.value_or(pinned_count), 0, pinned_count);
     tab.set_pinned(true);
+    m_tabs_container->tab_groups().did_pin_tab(tab);
     if (index != destination)
         m_tabs_container->tab_bar()->moveTab(index, destination);
     pinned_state_changed(tab);
@@ -1838,6 +1848,7 @@ void BrowserWindow::open_next_tab()
     auto next_index = m_tabs_container->current_index() + 1;
     if (next_index >= m_tabs_container->count())
         next_index = 0;
+    next_index = m_tabs_container->tab_groups().shown_tab_index_from(next_index, 1);
     m_tabs_container->set_current_index(next_index);
 }
 
@@ -1849,6 +1860,7 @@ void BrowserWindow::open_previous_tab()
     auto next_index = m_tabs_container->current_index() - 1;
     if (next_index < 0)
         next_index = m_tabs_container->count() - 1;
+    next_index = m_tabs_container->tab_groups().shown_tab_index_from(next_index, -1);
     m_tabs_container->set_current_index(next_index);
 }
 

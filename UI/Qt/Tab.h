@@ -25,6 +25,7 @@
 #include <UI/Qt/PasskeyPopover.h>
 #include <UI/Qt/PermissionPromptPopover.h>
 #include <UI/Qt/SessionStore.h>
+#include <UI/Qt/TabGroupId.h>
 #include <UI/Qt/WebContentView.h>
 
 #include <QBoxLayout>
@@ -166,6 +167,10 @@ public:
     // BrowserWindow pins and unpins tabs, since it keeps each window's pinned tabs at the start of its strip.
     void set_pinned(bool);
 
+    Optional<TabGroupId> tab_group_id() const { return m_tab_group_id; }
+    // TabGroups groups tabs, since it keeps each group's tabs together.
+    void set_tab_group_id(Optional<TabGroupId> tab_group_id) { m_tab_group_id = tab_group_id; }
+
     bool url_is_hidden() const { return m_location_edit->url_is_hidden(); }
     void set_url_is_hidden(bool url_is_hidden) { m_location_edit->set_url_is_hidden(url_is_hidden); }
 
@@ -291,6 +296,7 @@ private:
     bool m_preserve_close_retry_state_on_dialog_dismissal { false };
     bool m_window_is_closing { false };
     bool m_is_pinned { false };
+    Optional<TabGroupId> m_tab_group_id;
 
     Optional<SessionTabId> m_session_tab_id;
     Optional<DeferredTab> m_deferred_tab;

@@ -70,6 +70,9 @@ add_library(ladybird_impl STATIC
     SystemAppearance.cpp
     Tab.cpp
     TabBar.cpp
+    TabGroupPopover.cpp
+    TabGroupStore.cpp
+    TabGroups.cpp
     Theme.cpp
     VersionPage.cpp
     WebCompatReportReview.cpp

@@ -23,6 +23,7 @@
 #include <UI/Qt/NotificationBar.h>
 #include <UI/Qt/PlainText.h>
 #include <UI/Qt/Tab.h>
+#include <UI/Qt/TabGroups.h>
 #include <UI/Qt/WindowToolbar.h>
 
 #include <QHash>
@@ -125,6 +126,14 @@ public:
     void update_drop_preview(QPoint const&);
     void hide_drop_preview();
 
+    // The header row of a group in vertical tabs, or its chip in the horizontal strip.
+    QRect group_header_rect(TabGroupId) const;
+    // The group a tab dropped where the drop preview shows lands in.
+    Optional<TabGroupId> previewed_drop_group_id() const;
+    // The next change of the horizontal layout moves the tabs to their new places, as opening or closing a tab does.
+    void animate_next_layout_change() { m_animates_next_layout_change = true; }
+    void ensure_tab_visible(int index);
+
 private:
     virtual QSize sizeHint() const override;
     virtual QSize minimumSizeHint() const override;
@@ -160,6 +169,7 @@ private:
     };
     struct DropPreview {
         Vector<TabShift> tab_shifts;
+        Vector<TabGroupHeaderShift> header_shifts;
         qreal strip_growth { 0 };
         qreal pinned_region_growth { 0 };
     };
@@ -168,9 +178,9 @@ private:
     bool dragging_pinned_tab() const;
     QRect incoming_drop_layout_rect(int position, int slot) const;
     int drop_slot_at(QPoint const&) const;
-    void set_drop_slot(Optional<int>);
+    void set_drop_slot(Optional<TabDrop>);
     void clear_drop_preview();
-    DropPreview drop_preview_for_slot(Optional<int>) const;
+    DropPreview drop_preview_for_slot(Optional<TabDrop>) const;
     DropPreview current_drop_preview() const;
     TabShift current_tab_shift(int index) const;
     qreal current_strip_growth() const;
@@ -210,6 +220,8 @@ private:
         // The pinned tabs stay in place only while they fit in half the bar's height. Past that, they scroll with the
         // unpinned tabs, so every tab stays within reach.
         bool scrolls { false };
+        // The unpinned rows, laid out once for each region that asks for them.
+        mutable Optional<VerticalTabRows> rows;
 
         int fixed_height() const { return scrolls ? 0 : height; }
     };
@@ -230,7 +242,6 @@ private:
 
     void set_hovered_tab_index(int);
     qreal loading_ring_opacity(int index) const;
-    void ensure_tab_visible(int index);
     struct TabButtons {
         TabBarButton* close { nullptr };
         TabBarButton* audio { nullptr };
@@ -243,6 +254,34 @@ private:
     int horizontal_tab_min_width(int index) const;
     int horizontal_pinned_tab_width(int index) const;
     int horizontal_tab_share() const;
+
+    VerticalTabRows const& vertical_tab_rows(PinnedRegion const&) const;
+    VerticalTabRows vertical_tab_rows_with_drop(PinnedRegion const&, Optional<int> dragged_index, TabDrop const&) const;
+    QRect vertical_row_rect(PinnedRegion const&, int top) const;
+    TabGroupHeaderShift current_header_shift(TabGroupId) const;
+    Optional<TabGroupId> group_header_at(QPoint const&) const;
+    void paint_tab_groups(QPainter&, PinnedRegion const&, QRect const& clip) const;
+    TabDrop drop_at(QPoint const&) const;
+    TabDrop nearest_grouped_drop(QPoint const&) const;
+    TabDrop incoming_group_drop(QPoint const&) const;
+    Optional<QRectF> grouped_drop_place(Optional<int> dragged_index, TabDrop const&) const;
+    DropPreview grouped_drop_preview(TabDrop const&) const;
+    int horizontal_group_chip_width(int index) const;
+    bool hides_in_collapsed_group(int index) const;
+    QRect horizontal_tab_layout_rect(int index) const;
+    qreal horizontal_unpinned_left() const;
+    HorizontalTabPlaces horizontal_tab_places(Vector<Tab*> const& order, Vector<TabGroup const*> const& groups) const;
+    HorizontalTabPlaces current_horizontal_tab_places() const;
+    QRect horizontal_chip_rect(TabGroupId) const;
+    void paint_horizontal_tab_groups(QPainter&) const;
+    DropPreview horizontal_grouped_drop_preview(TabDrop const&) const;
+    QPixmap render_drag_card_pixmap(QRect const&) const;
+    void drag_group_header(QMouseEvent const&);
+    void start_group_drag(TabGroupId);
+    int nearest_group_place(TabGroupId, QPoint) const;
+    void end_group_drag(Optional<QPoint> drop_position);
+    void drag_group_loose(TabGroupId);
+    void drag_group_in_own_window(TabGroupId);
 
     QPointer<TabWidget> m_tab_widget;
 
@@ -264,7 +303,7 @@ private:
     qreal m_selection_progress { 1.0 };
     QVariantAnimation* m_selection_animation { nullptr };
 
-    Optional<int> m_drop_slot;
+    Optional<TabDrop> m_drop_slot;
     DropPreview m_drop_preview_start;
     DropPreview m_drop_preview_target;
     qreal m_drop_preview_progress { 1.0 };
@@ -289,6 +328,7 @@ private:
     HashMap<Tab const*, QRect> m_settled_tab_rects;
     HashMap<Tab const*, HorizontalTabEndRoom> m_settled_tab_end_rooms;
     int m_settled_tab_count { 0 };
+    bool m_animates_next_layout_change { false };
 
     QVariantAnimation* m_loading_ring_animation { nullptr };
     HashMap<Tab const*, TabCaptureIndicator*> m_microphone_indicators;
@@ -300,6 +340,7 @@ private:
     QFont m_tab_title_texts_font;
     int m_tab_title_texts_dpi { 0 };
     QPointer<Tab> m_pressed_tab;
+    Optional<TabGroupId> m_pressed_group_id;
     QPoint m_position_in_selected_tab_while_dragging;
     QPoint m_drag_start_position;
     // NB: A tab is dragged within its strip without a drag and drop session. It is drawn as a card that slides along the
@@ -388,6 +429,8 @@ public:
     void show_all_tabs();
     void update_all_tabs_entries();
     void update_all_tabs_entries_soon();
+
+    TabGroups& tab_groups();
 
 signals:
     void current_tab_changed(int index);
@@ -547,6 +590,7 @@ private:
     int m_vertical_tabs_expanded_width { 0 };
     int m_vertical_tabs_resize_start_global_x { 0 };
     int m_vertical_tabs_resize_start_width { 0 };
+    TabGroups* m_tab_groups { nullptr };
 };
 
 class TabBarButton final : public QPushButton {

@@ -74,6 +74,7 @@
 #include <UI/Qt/SessionStore.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
+#include <UI/Qt/TabGroupStore.h>
 #include <UI/Qt/Theme.h>
 #include <UI/Qt/VersionPage.h>
 #include <UI/Qt/WebContentView.h>
@@ -959,6 +960,7 @@ Application::~Application()
                 after_exit = SessionStore::AfterExit::KeepEverything;
             m_session_store->mark_clean_exit(after_exit);
         }
+        TabGroupStore::close();
 
         // NB: The views go along with the windows that showed them, and their timers need the QApplication.
 #ifndef LADYBIRD_HUB_IN_OWN_PROCESS
@@ -1408,7 +1410,9 @@ void Application::create_session_store(ByteString const& data_directory, bool pe
         auto session_database = TRY(Database::Database::create(data_directory, "Sessions"sv, { .foreign_keys = Database::Database::ForeignKeys::Yes }));
         if (TRY(SessionStore::migrate_schema(session_database)) != Database::MigrationOutcome::Success)
             return Error::from_string_literal("Sessions database was created by a newer Ladybird version");
-        return SessionStore::create(session_database, launch_restore_policy());
+        auto store = TRY(SessionStore::create(session_database, launch_restore_policy()));
+        TabGroupStore::open(session_database);
+        return store;
     }();
     if (session_store.is_error()) {
         dbgln("Sessions will not be persisted this session: {}", session_store.error());
@@ -1590,6 +1594,7 @@ BrowserWindow* Application::restore_previous_session(WindowConfiguration const& 
 
         auto* window = new BrowserWindow({}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::No, {}, restored.window_id);
         window->restore_tabs(restored.tabs, restored.active_tab_index);
+        window->tab_widget().tab_groups().restore_saved_groups(restored.window_id);
         present_window(*window, configuration, ShowWindow::Yes);
         frontmost_window = window;
     }
@@ -1823,6 +1828,12 @@ void Application::reopen_recently_closed_tab(BrowserWindow* target_window, Optio
 {
     auto is_private = target_window ? target_window->is_private() : WebView::IsPrivate::No;
     auto& session = target_window ? target_window->session() : session_store(WebView::IsPrivate::No);
+    // A closed window's unit keeps the window's id, which its saved tab groups go by.
+    auto taken_unit_id = unit_id;
+    if (!taken_unit_id.has_value()) {
+        if (auto units = session.recently_closed_units(1); !units.is_empty())
+            taken_unit_id = units.first().id;
+    }
     auto closed_unit = unit_id.has_value() ? session.take_closed_unit(*unit_id) : session.take_most_recently_closed();
     if (closed_unit.is_error()) {
         dbgln("Unable to reopen the most recently closed session unit: {}", closed_unit.error());
@@ -1855,6 +1866,7 @@ void Application::reopen_recently_closed_tab(BrowserWindow* target_window, Optio
         next_insertion_index = static_cast<int>(clamp(*unit.source_tab_index, 0, static_cast<i64>(window->tab_count())));
 
     QPointer<Tab> tab_to_activate;
+    Vector<Tab*> reopened_tabs;
     i64 restored_tab_index = 0;
     for (auto& closed_tab : unit.tabs) {
         auto location = next_insertion_index.has_value() ? BrowserWindow::TabLocation::at_index(*next_insertion_index) : BrowserWindow::TabLocation::end();
@@ -1862,6 +1874,7 @@ void Application::reopen_recently_closed_tab(BrowserWindow* target_window, Optio
         if (closed_tab.tab_id.has_value())
             reopened = SessionStore::ReopenedTab { .unit_id = unit.id, .tab_id = *closed_tab.tab_id, .active_url = closed_tab.active_url, .current_used_step_index = closed_tab.current_used_step_index };
         auto& tab = window->create_new_tab(Web::HTML::ActivateTab::No, location, move(reopened));
+        reopened_tabs.append(&tab);
         if (next_insertion_index.has_value())
             ++*next_insertion_index;
 
@@ -1886,6 +1899,12 @@ void Application::reopen_recently_closed_tab(BrowserWindow* target_window, Optio
         if (auto index = window->tab_index(tab_to_activate); index >= 0)
             window->activate_tab(index);
     }
+
+    // NB: The groups come back once the right tab is current, which a collapsed group never hides.
+    if (unit.was_window && taken_unit_id.has_value() && is_private == WebView::IsPrivate::No)
+        window->tab_widget().tab_groups().restore_saved_groups(*taken_unit_id, reopened_tabs);
+    else if (!unit.was_window && taken_unit_id.has_value())
+        TabGroups::did_reopen_closed_tab(session, *taken_unit_id, reopened_tabs);
 
     update_reopen_recently_closed_actions();
 }
@@ -2278,10 +2297,12 @@ BrowserWindow* Application::window_for_new_tab(Optional<u64> source_view_id, Web
 
 void Application::open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id, WebView::IsPrivate is_private, Web::HTML::ActivateTab activate_tab)
 {
-    if (auto* window = window_for_new_tab(source_view_id, is_private))
-        window->create_new_tab(activate_tab, view_id);
-    else
+    if (auto* window = window_for_new_tab(source_view_id, is_private)) {
+        auto& tab = window->create_new_tab(activate_tab, view_id);
+        window->tab_widget().tab_groups().did_open_tab_from_view(tab, source_view_id);
+    } else {
         new_window({}, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private, view_id);
+    }
 }
 
 void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private) const
@@ -2292,7 +2313,8 @@ void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTa
         return;
     }
 
-    window->new_tab_from_url(url, activate_tab, BrowserWindow::TabLocation::after_current_tab());
+    auto& tab = window->new_tab_from_url(url, activate_tab, BrowserWindow::TabLocation::after_current_tab());
+    window->tab_widget().tab_groups().did_open_tab_from_view(tab, source_view_id);
 }
 
 void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
@@ -2337,6 +2359,7 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
     }
 
     auto& tab = window->create_new_tab(activate_tab, BrowserWindow::TabLocation::after_current_tab());
+    window->tab_widget().tab_groups().did_open_tab_from_view(tab, source_view_id);
     tab.view().load(move(navigation));
 }
 

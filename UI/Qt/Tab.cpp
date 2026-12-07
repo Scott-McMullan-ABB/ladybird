@@ -39,6 +39,7 @@
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/SuggestionProvider.h>
 #include <UI/Qt/SystemAppearance.h>
+#include <UI/Qt/TabGroups.h>
 #include <UI/Qt/Theme.h>
 
 #include <QAction>
@@ -971,7 +972,8 @@ void Tab::create_tab_context_menu()
 
     auto* new_tab_action = new QAction(this);
     QObject::connect(new_tab_action, &QAction::triggered, this, [this]() {
-        m_window->new_tab_from_url(Application::settings().new_tab_page_url(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_tab(*this));
+        auto& tab = m_window->new_tab_from_url(Application::settings().new_tab_page_url(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_tab(*this));
+        m_window->tab_widget().tab_groups().did_open_tab_from(tab, *this);
     });
 
     auto* mute_tab_action = new QAction("&Mute Tab", this);
@@ -1031,6 +1033,7 @@ void Tab::create_tab_context_menu()
 
     m_context_menu = new QMenu("Context menu", this);
     m_context_menu->addAction(new_tab_action);
+    add_tab_group_actions(*m_context_menu, *this);
     m_context_menu->addSeparator();
     m_context_menu->addAction(reload_tab_action);
     m_context_menu->addAction(duplicate_tab_action);

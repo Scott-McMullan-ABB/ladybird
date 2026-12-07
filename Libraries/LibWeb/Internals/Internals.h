@@ -79,8 +79,8 @@ public:
     u32 network_body_pump_count() const;
     void gc_async(bool move_cells, GC::Ref<WebIDL::Promise>);
     WebIDL::UnsignedLongLong discard_decoded_image_frames();
-    WebIDL::ExceptionOr<void> mark_as_garbage(Utf16String const& variable_name);
-    bool has_pending_activity(JS::Object&, GC::Ptr<DOM::Document>);
+    String decoded_image_frame_size(DOM::Element&);
+    void set_delay_before_decoding_images_smaller(WebIDL::UnsignedLong milliseconds);
     WebIDL::UnsignedLongLong message_port_pending_outgoing_message_count(HTML::MessagePort&);
     bool html_collection_has_valid_cache(DOM::HTMLCollection&);
     void fail_next_message_port_transfer(HTML::MessagePort&);
@@ -92,6 +92,7 @@ public:
     void hit_test(double x, double y, void* context, WebDriver::JSONNodeSteps);
     void take_context_menu_request(void* context, WebDriver::JSONNodeSteps);
     bool select_word_for_dictionary_lookup(double x, double y);
+    void copy_context_menu_image();
     void toggle_media_context_menu_picture_in_picture();
     void set_media_context_menu_playback_rate(double);
 
@@ -195,7 +196,6 @@ public:
     WebIDL::ExceptionOr<bool> has_cookie_for_url(Utf16String const& url, String const& name, String const& value);
 
     bool set_http_memory_cache_enabled(bool enabled);
-    bool functions_share_code(JS::Value a, JS::Value b);
     bool compiled_script_cache_contains(Utf16String const& url);
     bool set_disk_cache_enabled_for_navigations(bool enabled);
     void simulate_request_server_connection_loss();
@@ -278,7 +278,6 @@ public:
     void crash_remote_frame_processes();
     i32 web_content_process_id();
     Vector<String> documents_in_this_process();
-    bool is_in_realm_of_destroyed_document(JS::Object&);
     void close_tab_through_ui_process();
     void stop_loading_through_ui_process();
     void reload_through_ui_process();
@@ -389,8 +388,8 @@ public:
     void set_system_visibility_state(Utf16String const& state);
     void set_hidden_document_timer_wake_up_interval(double milliseconds);
     void set_hidden_document_intensive_timer_throttling(double wake_up_interval, double grace_period_once_loaded, double grace_period_while_loading);
-    WebIDL::UnsignedLongLong active_timer_count(JS::Object& window);
-    Vector<WebIDL::Long> active_timer_ids(JS::Object& window);
+    size_t active_timer_count(HTML::Window&);
+    Vector<i32> active_timer_ids(HTML::Window&);
     WebIDL::UnsignedLongLong task_queue_length();
     Utf16String canvas_color_scheme();
     Vector<String> image_request_urls(DOM::Document const&) const;

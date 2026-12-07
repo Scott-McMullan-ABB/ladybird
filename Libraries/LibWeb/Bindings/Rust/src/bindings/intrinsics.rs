@@ -18,8 +18,9 @@ use std::collections::HashMap;
 
 use ak::{FastHasher, Utf16FlyString};
 use libjs_rust::api::{
-    Gc, GcRefCell, HostObject, HostObjectAllocator, JSHostClass, JSObject, Object, Realm, Shape, Trace, Visitor, Vm,
-    object_from_abi,
+    Attribute, ErrorKind, ErrorType, Gc, GcRefCell, HostFunction, HostObject, HostObjectAllocator, JSCompletion,
+    JSHostClass, JSHostFunctionHooks, JSObject, JSVM, Object, PrimitiveString, PropertyAttributes, Realm, Shape, Trace,
+    Value, Visitor, Vm, completion_from_abi, completion_into_abi, host_class_of, object_from_abi, vm_from_abi,
 };
 
 use crate::bindings::cpp_cell::vm_of_cell;
@@ -431,3 +432,186 @@ pub unsafe extern "C" fn web_bindings_create_wrapper_and_keep_shape(
     };
     wrapper.as_ptr().cast()
 }
+
+/// The generated C++ that defines the properties of an interface prototype object or an interface object, which takes
+/// the realm and the object.
+pub type InitializeInterfaceObject = unsafe extern "C" fn(realm: *mut c_void, object: *mut JSObject);
+
+/// Creates the interface prototype object and the interface object of an interface implemented in C++ in the realm,
+/// of the host classes `prototype_host_class` and `constructor_host_class`, which `initialize_prototype` and
+/// `initialize_constructor` then define the properties of, and remembers them by the namespaced name of the
+/// interface.
+///
+/// # Safety
+///
+/// `realm` must be a live realm of LibWeb, `name` and `namespaced_name` the raw words of live AK::Utf16FlyStrings, the
+/// host classes must live forever, the first of kind JS_HOST_CLASS_OBJECT and the second of JS_HOST_CLASS_FUNCTION,
+/// and the functions must be safe to call with the realm and the objects.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_bindings_create_interface_prototype_object_and_interface_object(
+    realm: *mut c_void,
+    prototype_host_class: &'static JSHostClass,
+    constructor_host_class: &'static JSHostClass,
+    name: usize,
+    namespaced_name: usize,
+    initialize_prototype: InitializeInterfaceObject,
+    initialize_constructor: InitializeInterfaceObject,
+) {
+    // SAFETY: Guaranteed by the caller.
+    let (vm, realm_gc) = unsafe { realm_argument(realm) };
+    // SAFETY: Guaranteed by the caller.
+    let (name, namespaced_name) = unsafe {
+        (
+            Utf16FlyString::from_raw_borrowed(name),
+            Utf16FlyString::from_raw_borrowed(namespaced_name),
+        )
+    };
+    let intrinsics = &realm_data(vm, realm_gc).intrinsics;
+
+    // SAFETY: The class is of kind JS_HOST_CLASS_OBJECT, and the object has neither a wrappable nor host data.
+    let prototype =
+        unsafe { HostObject::create(vm, realm_gc, prototype_host_class, None, None, None) }.upcast::<Object>();
+    // SAFETY: Guaranteed by the caller.
+    unsafe { initialize_prototype(realm, prototype.as_ptr().cast()) };
+    intrinsics
+        .objects
+        .borrow_mut(vm)
+        .insert((IntrinsicKind::Prototype, namespaced_name.clone()), prototype);
+
+    // SAFETY: The class is of kind JS_HOST_CLASS_FUNCTION, and the function has no host data.
+    let constructor =
+        unsafe { HostFunction::create_without_own_properties(vm, realm_gc, constructor_host_class, name, None, None) }
+            .upcast::<Object>();
+    // SAFETY: Guaranteed by the caller.
+    unsafe { initialize_constructor(realm, constructor.as_ptr().cast()) };
+    intrinsics
+        .objects
+        .borrow_mut(vm)
+        .insert((IntrinsicKind::Constructor, namespaced_name), constructor);
+
+    prototype.define_direct_property(
+        vm,
+        &vm.names.constructor,
+        Value::from_object(constructor),
+        PropertyAttributes::new(Attribute::WRITABLE | Attribute::CONFIGURABLE),
+    );
+}
+
+/// Creates the legacy factory function of the name in the realm, of the host class `constructor_host_class`, whose
+/// "prototype" is `prototype`, the interface prototype object of its interface, and remembers it by its name:
+/// https://webidl.spec.whatwg.org/#create-a-legacy-factory-function
+///
+/// # Safety
+///
+/// `realm` must be a live realm of LibWeb, `name` the raw word of a live AK::Utf16FlyString, the host class must live
+/// forever and be of kind JS_HOST_CLASS_FUNCTION, and `prototype` must be a live object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_bindings_create_legacy_factory_function(
+    realm: *mut c_void,
+    constructor_host_class: &'static JSHostClass,
+    name: usize,
+    length: i32,
+    prototype: *mut JSObject,
+) {
+    // SAFETY: Guaranteed by the caller.
+    let (vm, realm) = unsafe { realm_argument(realm) };
+    // SAFETY: Guaranteed by the caller.
+    let (name, prototype) = unsafe { (Utf16FlyString::from_raw_borrowed(name), object_from_abi(prototype)) };
+
+    // 4. Let F be CreateBuiltinFunction(steps, length, id, « », realm).
+    // NB: CreateBuiltinFunction() gives F an [[InitialName]] of id, which Function.prototype.toString() has to include.
+    // SAFETY: The class is of kind JS_HOST_CLASS_FUNCTION, and the function has no host data.
+    let function = unsafe {
+        HostFunction::create_without_own_properties(vm, realm, constructor_host_class, name.clone(), None, None)
+    }
+    .upcast::<Object>();
+    let configurable = PropertyAttributes::new(Attribute::CONFIGURABLE);
+    function.define_direct_property(vm, &vm.names.length, Value::from_i32(length), configurable);
+    let name_value = Value::from_string(PrimitiveString::create_from_fly_string(vm, &name));
+    function.define_direct_property(vm, &vm.names.name, name_value, configurable);
+    function.define_direct_property(
+        vm,
+        &vm.names.prototype,
+        Value::from_object(prototype),
+        PropertyAttributes::new(0),
+    );
+    realm_data(vm, realm)
+        .intrinsics
+        .objects
+        .borrow_mut(vm)
+        .insert((IntrinsicKind::Constructor, name), function);
+}
+
+/// The start of Web::Bindings::InterfaceObjectMetadata, the user data of the host class of every interface object and
+/// legacy factory function.
+#[repr(C)]
+struct InterfaceObjectMetadata {
+    namespaced_name: *const u8,
+    namespaced_name_length: usize,
+    /// The [[Construct]] steps of the interface object, which complete with the new object as a value, or none if the
+    /// interface has no constructor.
+    construct: Option<unsafe extern "C" fn(constructor: *mut JSObject, new_target: *mut JSObject) -> JSCompletion>,
+}
+
+impl InterfaceObjectMetadata {
+    /// # Safety
+    ///
+    /// `function` must be a live interface object or legacy factory function.
+    unsafe fn of(function: *mut JSObject) -> &'static Self {
+        // SAFETY: Guaranteed by the caller.
+        let function = unsafe { object_from_abi(function) };
+        let host_class = host_class_of(&function).expect("an interface object is a host function");
+        // SAFETY: The user data of the host class of an interface object is its metadata, which lives forever.
+        unsafe { &*host_class.user_data.cast::<Self>() }
+    }
+
+    fn namespaced_name(&self) -> &'static str {
+        // SAFETY: The name is a string literal of the generated bindings, in ASCII.
+        unsafe {
+            core::str::from_utf8_unchecked(ak::slice_from_raw_parts(
+                self.namespaced_name,
+                self.namespaced_name_length,
+            ))
+        }
+    }
+}
+
+// https://webidl.spec.whatwg.org/#create-an-interface-object
+// 1. If NewTarget is undefined, then throw a TypeError.
+unsafe extern "C" fn call_interface_object(function: *mut JSObject, vm: *mut JSVM) -> JSCompletion {
+    // SAFETY: The runtime passes an interface object of LibWeb and the VM.
+    let (vm, metadata) = unsafe { (vm_from_abi(vm), InterfaceObjectMetadata::of(function)) };
+    completion_into_abi(vm.throw_completion::<Value>(
+        ErrorKind::TypeError,
+        ErrorType::ConstructorWithoutNew,
+        &[&metadata.namespaced_name()],
+    ))
+}
+
+unsafe extern "C" fn construct_interface_object(
+    function: *mut JSObject,
+    vm: *mut JSVM,
+    new_target: *mut JSObject,
+) -> JSCompletion {
+    // SAFETY: The runtime passes an interface object of LibWeb and the VM.
+    let (vm, metadata) = unsafe { (vm_from_abi(vm), InterfaceObjectMetadata::of(function)) };
+    let Some(construct) = metadata.construct else {
+        return completion_into_abi(vm.throw_completion::<Gc<Object>>(
+            ErrorKind::TypeError,
+            ErrorType::NotAConstructor,
+            &[&metadata.namespaced_name()],
+        ));
+    };
+    // SAFETY: The steps take the interface object and the new target of a construction.
+    let completion = completion_from_abi(unsafe { construct(function, new_target) });
+    completion_into_abi(completion.map(Value::as_object))
+}
+
+/// The [[Call]] and [[Construct]] behavior of every interface object and legacy factory function.
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals, reason = "C++ names the hooks by this symbol")]
+pub static web_bindings_interface_object_hooks: JSHostFunctionHooks = JSHostFunctionHooks {
+    call: Some(call_interface_object),
+    construct: Some(construct_interface_object),
+    finalize: None,
+};

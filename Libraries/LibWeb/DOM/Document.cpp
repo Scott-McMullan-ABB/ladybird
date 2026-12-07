@@ -131,6 +131,7 @@
 #include <LibWeb/FileSystem/Locks.h>
 #include <LibWeb/HTML/AttributeNames.h>
 #include <LibWeb/HTML/BeforeUnloadEvent.h>
+#include <LibWeb/HTML/BitmapDecodedImageData.h>
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/CustomElements/CustomElementDefinition.h>
 #include <LibWeb/HTML/CustomElements/CustomElementReactionNames.h>
@@ -518,7 +519,7 @@ WebIDL::ExceptionOr<GC::Ref<Document>> Document::create_and_initialize(Type type
         auto realm_execution_context = HTML::create_window_realm(window, *browsing_context, new_window.cross_origin_isolation_mode);
 
         // 6. Set window to the global object of realmExecutionContext's Realm component.
-        window = HTML::window_from_global_object(realm_execution_context->realm()->global_object());
+        window = Bindings::window_from_global_object(realm_execution_context->realm()->global_object());
         VERIFY(window);
 
         // 7. Let topLevelCreationURL be creationURL.
@@ -1629,7 +1630,7 @@ WebIDL::ExceptionOr<Document*> Document::open(Optional<Utf16String> const&, Opti
 
     // 3. Let entryDocument be the entry global object's associated Document.
     // NB: The entry global object is the global object of the entry settings object.
-    auto* entry_window = HTML::window_from_global_object(HTML::entry_settings_object().global_object());
+    auto* entry_window = Bindings::window_from_global_object(HTML::entry_settings_object().global_object());
     VERIFY(entry_window);
     auto& entry_document = entry_window->associated_document();
 
@@ -1661,7 +1662,7 @@ WebIDL::ExceptionOr<Document*> Document::open(Optional<Utf16String> const&, Opti
 
     // 10. If document is the associated Document of document's relevant global object, then erase all event listeners
     //     and handlers given document's relevant global object.
-    if (auto* window = HTML::window_from_global_object(HTML::relevant_global_object(*this)); window && &window->associated_document() == this)
+    if (auto* window = as_if<HTML::Window>(*m_relevant_global_event_target); window && &window->associated_document() == this)
         window->erase_all_event_listeners_and_handlers();
 
     // 11. If document has an active parser, then abort that parser.
@@ -5350,7 +5351,7 @@ WebIDL::ExceptionOr<void> Document::set_cookie(Utf16View cookie_string)
 
     // Otherwise, the user agent must act as it would when receiving a set-cookie-string for the document's URL via a
     // "non-HTTP" API, consisting of the new value encoded as UTF-8.
-    auto cookie_string_utf8 = TRY_OR_THROW_OOM(vm(), cookie_string.to_utf8());
+    auto cookie_string_utf8 = MUST(cookie_string.to_utf8());
     if (auto cookie = HTTP::Cookie::parse_cookie(url(), cookie_string_utf8); cookie.has_value()) {
         page().client().page_did_set_cookie(relevant_settings_object().id, m_url, cookie.value(), HTTP::Cookie::Source::NonHttp);
         reset_cookie_version();
@@ -10506,6 +10507,41 @@ void Document::finish_display_list_recording(Layout::BegunRead const& read, Pain
 {
     Painting::publish_rust_display_list_recording(read, *this);
     adopt_published_recording(hit_test_items_stand, recording);
+    decode_images_at_sizes_drawn();
+}
+
+// FIXME: The pinch zoom of a top-level document in another process is not known here.
+static double pinch_zoom_scale_of_top_level_document_of(Document const& document)
+{
+    auto const* top_level_navigable = as_if<HTML::LocalNavigable>(*document.page().top_level_traversable());
+    if (!top_level_navigable)
+        return 1;
+    auto top_level_document = top_level_navigable->active_document();
+    if (!top_level_document)
+        return 1;
+    return top_level_document->visual_viewport()->scale();
+}
+
+// NB: The compositor rasters a navigable that another one draws at the scale that one draws it at, which takes in every
+//     scale above it, the pinch zoom of the top-level document included.
+static double scale_the_device_pixels_of_document_are_shown_at(Document const& document)
+{
+    if (auto const* navigable = as_if<HTML::LocalNavigable>(document.navigable().ptr())) {
+        if (auto raster_scale = navigable->raster_scale_of_embedding(); raster_scale.has_value())
+            return *raster_scale;
+    }
+    return pinch_zoom_scale_of_top_level_document_of(document);
+}
+
+void Document::decode_images_at_sizes_drawn()
+{
+    if (!m_layout_node_arena)
+        return;
+    Vector<HTML::BitmapDecodedImageData::ImageDrawScale> scales;
+    Layout::RustFFI::render_state_visit_image_draw_scales_of_landed_recording(m_layout_node_arena->host(), &scales, [](void* sink, u64 image_id, float device_pixels_per_image_pixel) {
+        static_cast<Vector<HTML::BitmapDecodedImageData::ImageDrawScale>*>(sink)->append({ .image_id = image_id, .device_pixels_per_image_pixel = device_pixels_per_image_pixel });
+    });
+    HTML::BitmapDecodedImageData::decode_images_at_sizes_drawn(scales, scale_the_device_pixels_of_document_are_shown_at(*this));
 }
 
 bool Document::hit_test_items_on_screen_are_as_adopted() const
@@ -11488,7 +11524,7 @@ WebIDL::ExceptionOr<GC::Root<DOM::Document>> parse_html(JS::Object& global, Utf1
 {
     auto& realm = HTML::relevant_realm(global);
     // AD-HOC: Setting the origin to match that of the associated document matches the behavior of existing browsers.
-    auto* window = HTML::window_from_global_object(realm.global_object());
+    auto* window = Bindings::window_from_global_object(realm.global_object());
     VERIFY(window);
 
     // 1. Let document be a new Document, whose content type is "text/html" and origin is this's relevant global
@@ -11528,7 +11564,7 @@ WebIDL::ExceptionOr<GC::Root<DOM::Document>> parse_html_unsafe(JS::Realm& realm,
         TrustedTypes::InjectionSink::Document_parseHTMLUnsafe));
 
     // AD-HOC: Setting the origin to match that of the associated document matches the behavior of existing browsers.
-    auto* window = HTML::window_from_global_object(realm.global_object());
+    auto* window = Bindings::window_from_global_object(realm.global_object());
     VERIFY(window);
 
     // 2. Let document be a new Document, whose content type is "text/html" and origin is this's relevant global
@@ -11616,12 +11652,23 @@ GC::Ptr<ViewTransition::ViewTransition> start_view_transition(DOM::Document& doc
         WebIDL::create_promise_for(document));
 }
 
+}
+
+extern "C" {
+
+// Called by the Rust bindings of Document, see Bindings/Rust/src/html/named_items.rs. Writes the named item of the
+// document to `out_item`, and returns its kind.
+WEB_API u8 web_dom_document_named_item(Web::DOM::Document const&, FlatPtr name, void** out_item);
+
 // https://html.spec.whatwg.org/multipage/dom.html#dom-document-nameditem
-JS::Value document_named_item_value(JS::Realm& realm, DOM::Document const& document, Utf16FlyString const& name)
+u8 web_dom_document_named_item(Web::DOM::Document const& document, FlatPtr name, void** out_item)
 {
+    using namespace Web;
+    Bindings::LentUtf16FlyString lent_name { name };
+
     // 1. Let elements be the list of named elements with the name name that are in a document tree with the Document as their root.
     // NOTE: There will be at least one such element, since the algorithm would otherwise not have been invoked by Web IDL.
-    auto elements = document.named_elements_with_name(name);
+    auto elements = document.named_elements_with_name(*lent_name);
 
     // 2. If elements has only one element, and that element is an iframe element, and that iframe element's content navigable is not null,
     //    then return the active WindowProxy of the element's content navigable.
@@ -11629,19 +11676,24 @@ JS::Value document_named_item_value(JS::Realm& realm, DOM::Document const& docum
         auto& iframe_element = static_cast<HTML::HTMLIFrameElement&>(*elements.first());
         if (iframe_element.content_navigable() != nullptr) {
             auto window_proxy = iframe_element.content_navigable()->active_window_proxy();
-            return window_proxy ? JS::Value { &window_proxy->object() } : JS::js_null();
+            if (!window_proxy)
+                return to_underlying(HTML::NamedItemKind::None);
+            *out_item = window_proxy.ptr();
+            return to_underlying(HTML::NamedItemKind::WindowProxy);
         }
     }
 
     // 3. Otherwise, if elements has only one element, return that element.
-    if (elements.size() == 1)
-        return web_bindings_wrap(&realm, elements.first().ptr());
+    if (elements.size() == 1) {
+        *out_item = static_cast<Bindings::Wrappable*>(elements.first().ptr());
+        return to_underlying(HTML::NamedItemKind::Wrappable);
+    }
 
     // 4. Otherwise return an HTMLCollection rooted at the Document node, whose filter matches only named elements with the name name.
-    auto collection = DOM::HTMLCollection::create(*const_cast<DOM::Document*>(&document), DOM::HTMLCollection::Scope::Descendants, GC::create_function(document.heap(), GC::captures(name), [](auto const& name, DOM::Element const& element) { return DOM::Document::is_named_element_with_name(element, name); }), DOM::HTMLCollection::AttributeInvalidationType::IdOrName);
-    return web_bindings_wrap(&realm, collection.ptr());
+    auto collection = DOM::HTMLCollection::create(*const_cast<DOM::Document*>(&document), DOM::HTMLCollection::Scope::Descendants, GC::create_function(document.heap(), GC::captures(*lent_name), [](auto const& name, DOM::Element const& element) { return DOM::Document::is_named_element_with_name(element, name); }), DOM::HTMLCollection::AttributeInvalidationType::IdOrName);
+    *out_item = static_cast<Bindings::Wrappable*>(collection.ptr());
+    return to_underlying(HTML::NamedItemKind::Wrappable);
 }
-
 }
 
 namespace Web::DOM {

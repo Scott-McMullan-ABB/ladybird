@@ -167,7 +167,7 @@ static GC::Ref<Infrastructure::FetchController> fetch_in_realm(JS::Realm& realm,
     //    process early hints response is processEarlyHintsResponse, process response is processResponse, process
     //    response consume body is processResponseConsumeBody, process response end-of-body is processResponseEndOfBody,
     //    task destination is taskDestination, and cross-origin isolated capability is crossOriginIsolatedCapability.
-    auto& agent = HTML::relevant_agent(settings_object.global_object());
+    auto& agent = HTML::relevant_agent(settings_object);
     VERIFY(agent.fetch_executor);
     auto controller = Infrastructure::FetchController::create(agent.fetch_controller_registry);
     auto fetch_params = controller->create_fetch_params(request, algorithms, timing_info, current_loader_config());
@@ -200,7 +200,7 @@ static GC::Ref<Infrastructure::FetchController> fetch_in_realm(JS::Realm& realm,
     // FIXME: Run the WebDriver BiDi clone network request body steps.
 
     auto local_client = HTML::settings_object_of_fetch_client(client);
-    auto* client_window = local_client ? HTML::window_from_global_object(local_client->global_object()) : nullptr;
+    auto* client_window = local_client ? Bindings::window_from_global_object(local_client->global_object()) : nullptr;
 
     // 11. If all of the following conditions are true:
     if (
@@ -327,7 +327,7 @@ void populate_request_from_client(Infrastructure::Request& request, Optional<HTM
 
             // 2. If global is a Window object and global’s navigable is not null, then set request’s traversable for
             //    user prompts to global’s navigable’s traversable navigable.
-            if (auto const* window = HTML::window_from_global_object(global)) {
+            if (auto const* window = Bindings::window_from_global_object(global)) {
                 if (window->navigable())
                     request.set_traversable_for_user_prompts(window->navigable()->traversable_navigable()->id());
             }
@@ -768,6 +768,7 @@ void finish_fetch_response_handover(GC::Ref<Infrastructure::FetchController> con
                 // NB: Getting a reader throws only a TypeError.
                 auto reader = body_view->stream()->get_a_reader();
                 if (reader.is_exception()) {
+                    WebIDL::discard_exception(reader.exception());
                     process_body_error->function()(Streams::StreamError::Other);
                 } else {
                     reader.value()->read_all_bytes(success_steps, process_body_error);
@@ -801,7 +802,7 @@ GC::Ptr<Infrastructure::Body> adopt_navigation_response_body(HTML::EnvironmentSe
 
     auto network_transport = Engine::NetworkTransportHandle::create(*request);
     body_pump->delivery_gate()->attach_transport(network_transport);
-    auto& fetch_executor = *HTML::relevant_agent(settings_object.global_object()).fetch_executor;
+    auto& fetch_executor = *HTML::relevant_agent(settings_object).fetch_executor;
     network_transport->set_control_executor(fetch_executor);
     Engine::Command::NavigationBodyAdopted adopted { network_transport, body_pump->delivery_gate() };
     fetch_executor.post(move(adopted));

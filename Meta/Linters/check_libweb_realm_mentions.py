@@ -36,15 +36,15 @@ CHECKED_SUFFIXES = {
 # the same change. If it goes up, justify the architecture change here.
 ALLOWED_REALM_MENTIONS = {
     "CSS": (
-        1,
-        1,
+        0,
+        0,
         "CSS Typed OM, parser-facing reification, style-value JS materialization, and setlike/maplike glue",
     ),
     "DOM": (
         1,
-        2,
+        1,
         "Node helpers use callback/materialization realms; "
-        "the parseHTMLUnsafe() and named item glue of Document create their results in the realm of the call",
+        "the parseHTMLUnsafe() glue of Document creates its result in the realm of the call",
     ),
     "Fetch": (
         10,
@@ -58,8 +58,8 @@ ALLOWED_REALM_MENTIONS = {
     ),
     "FileAPI": (2, 2, "Blob glue still creates streams and buffers in selected realms"),
     "HTML": (
-        19,
-        34,
+        17,
+        27,
         "HTML algorithms still contain structured serialization, including canvas, navigation transfer/reconstruction, worker/worklet, and event realm use; window postMessage glue supplies principal realms and routes remote messages; "
         "WebRTC's C++ entry points of the Rust structured serialization with transfer take a realm; "
         "the C++ glue of the Rust Storage and of the Rust events creates them in a given realm; "

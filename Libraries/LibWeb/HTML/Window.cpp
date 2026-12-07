@@ -101,15 +101,8 @@ HTML::Window const* window_from_global_object(JS::Object const& object)
     return Bindings::impl_from<HTML::Window>(&object);
 }
 
-JS::HostObject& platform_object_for_window(HTML::Window& window, JS::Realm& realm)
-{
-    return as<JS::HostObject>(*Bindings::web_bindings_wrap(&realm, &window));
-}
-
-static void define_internals_property(JS::Realm& realm, HTML::Window& window, JS::Object& global_object)
-{
-    global_object.define_direct_property("internals"_utf16_fly_string, web_bindings_wrap(&realm, GC::Heap::the().allocate<Internals::Internals>(window).ptr()), JS::default_attributes);
-}
+// Defined on the Rust side, see Bindings/Rust/src/internals/internals.rs.
+extern "C" void web_rust_define_internals_property(void* realm, Wrappable* internals);
 
 WebIDL::ExceptionOr<void> initialize_window_web_interfaces(HTML::Window& window)
 {
@@ -137,20 +130,38 @@ WebIDL::ExceptionOr<void> initialize_window_web_interfaces(HTML::Window& window,
     window_global_mixin.define_unforgeable_attributes(realm, global_object);
 
     if (window.is_internals_object_exposed())
-        define_internals_property(realm, window, global_object);
+        web_rust_define_internals_property(&realm, GC::Heap::the().allocate<Internals::Internals>(window).ptr());
 
     return {};
 }
 
-JS::Value window_named_item_value(JS::Realm& realm, HTML::Window const& window, Utf16FlyString const& name)
-{
-    return window.named_item(name).visit(
-        [](Empty) -> JS::Value { return JS::js_undefined(); },
-        [](GC::Ref<HTML::WindowProxy> const& value) -> JS::Value { return &value->object(); },
-        [&realm](GC::Ref<DOM::Element> const& value) -> JS::Value { return web_bindings_wrap(&realm, value.ptr()); },
-        [&realm](GC::Ref<DOM::HTMLCollection> const& value) -> JS::Value { return web_bindings_wrap(&realm, value.ptr()); });
 }
 
+extern "C" {
+
+// Called by the Rust bindings of Window, see Bindings/Rust/src/html/named_items.rs. Writes the named item of the
+// window to `out_item`, and returns its kind.
+WEB_API u8 web_html_window_named_item(Web::HTML::Window const&, FlatPtr name, void** out_item);
+
+u8 web_html_window_named_item(Web::HTML::Window const& window, FlatPtr name, void** out_item)
+{
+    using namespace Web;
+    Bindings::LentUtf16FlyString lent_name { name };
+    auto item = window.named_item(*lent_name);
+    if (auto* window_proxy = item.get_pointer<GC::Ref<HTML::WindowProxy>>()) {
+        *out_item = window_proxy->ptr();
+        return to_underlying(HTML::NamedItemKind::WindowProxy);
+    }
+    if (auto* element = item.get_pointer<GC::Ref<DOM::Element>>()) {
+        *out_item = static_cast<Bindings::Wrappable*>(element->ptr());
+        return to_underlying(HTML::NamedItemKind::Wrappable);
+    }
+    if (auto* collection = item.get_pointer<GC::Ref<DOM::HTMLCollection>>()) {
+        *out_item = static_cast<Bindings::Wrappable*>(collection->ptr());
+        return to_underlying(HTML::NamedItemKind::Wrappable);
+    }
+    return to_underlying(HTML::NamedItemKind::None);
+}
 }
 
 namespace Web::HTML {
@@ -352,7 +363,7 @@ WebIDL::ExceptionOr<Window::OpenedWindow> Window::window_open_steps_internal(Utf
 
     // 2. Let sourceDocument be the entry global object's associated Document.
     // NB: The entry global object is the global object of the entry settings object.
-    auto* source_window = window_from_global_object(entry_settings_object().global_object());
+    auto* source_window = Bindings::window_from_global_object(entry_settings_object().global_object());
     VERIFY(source_window);
     auto& source_document = source_window->associated_document();
 
@@ -924,14 +935,14 @@ static GC::Ref<WindowProxy> window_proxy_from_global_this_value(JS::Object& glob
 GC::Ref<WindowProxy> Window::window() const
 {
     // The window, frames, and self getter steps are to return this's relevant realm.[[GlobalEnv]].[[GlobalThisValue]].
-    return window_proxy_from_global_this_value(relevant_realm(*this).global_environment().global_this_value());
+    return window_proxy_from_global_this_value(principal_realm().global_environment().global_this_value());
 }
 
 // https://html.spec.whatwg.org/multipage/window-object.html#dom-self
 GC::Ref<WindowProxy> Window::self() const
 {
     // The window, frames, and self getter steps are to return this's relevant realm.[[GlobalEnv]].[[GlobalThisValue]].
-    return window_proxy_from_global_this_value(relevant_realm(*this).global_environment().global_this_value());
+    return window_proxy_from_global_this_value(principal_realm().global_environment().global_this_value());
 }
 
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-document-2
@@ -1159,7 +1170,7 @@ GC::Ref<BarProp> Window::toolbar()
 GC::Ref<WindowProxy> Window::frames() const
 {
     // The window, frames, and self getter steps are to return this's relevant realm.[[GlobalEnv]].[[GlobalThisValue]].
-    return window_proxy_from_global_this_value(relevant_realm(*this).global_environment().global_this_value());
+    return window_proxy_from_global_this_value(principal_realm().global_environment().global_this_value());
 }
 
 // https://html.spec.whatwg.org/multipage/window-object.html#dom-length

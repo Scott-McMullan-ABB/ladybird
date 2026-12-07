@@ -465,6 +465,7 @@ private:
     QAction* m_redo_action { nullptr };
     QAction* m_cut_selection_action { nullptr };
     QAction* m_copy_selection_action { nullptr };
+    QAction* m_copy_url_action { nullptr };
     QAction* m_paste_action { nullptr };
     QAction* m_paste_and_match_style_action { nullptr };
     QAction* m_select_all_action { nullptr };

@@ -94,6 +94,8 @@ QMenuBar* Application::create_application_menu_bar(ForBrowserWindow for_browser_
     }
     edit_menu->addAction(m_cut_selection_action);
     edit_menu->addAction(m_copy_selection_action);
+    if (for_browser_window == ForBrowserWindow::Yes)
+        edit_menu->addAction(m_copy_url_action);
     edit_menu->addAction(m_paste_action);
     edit_menu->addAction(m_paste_and_match_style_action);
     edit_menu->addAction(m_select_all_action);
@@ -189,6 +191,7 @@ void Application::add_global_application_actions(QWidget& parent)
         parent.addAction(m_bookmarks->toggle_bookmark_bar_action());
     parent.addAction(m_toggle_sidebar_action);
     parent.addAction(m_focus_location_action);
+    parent.addAction(m_copy_url_action);
     parent.addAction(m_navigate_back_action);
     parent.addAction(m_navigate_forward_action);
     parent.addAction(m_reload_action);
@@ -413,6 +416,12 @@ void Application::create_application_actions(PageOptions const& options)
             [](auto& text_field) { text_field.copy(); },
             [](auto& view) { view.copy_selection(); }));
     m_copy_selection_action->setShortcut(QKeySequence::StandardKey::Copy);
+
+    m_copy_url_action = make_action("Copy Link"sv, [this]() {
+        if (auto* tab = active_tab())
+            QApplication::clipboard()->setText(qstring_from_ak_string(tab->url().serialize()));
+    });
+    m_copy_url_action->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_C));
 
     m_cut_selection_action = make_action("Cut"sv,
         on_focused_text_field_or_active_view(

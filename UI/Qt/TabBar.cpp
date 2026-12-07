@@ -120,7 +120,7 @@ static constexpr int HORIZONTAL_TAB_STRIP_FADE_WIDTH = 28;
 // Below this content width, a horizontal tab shows its favicon alone.
 static constexpr int HORIZONTAL_TAB_MIN_CONTENT_WIDTH_FOR_TITLE = 48;
 static constexpr int HORIZONTAL_TAB_MAX_WIDTH = 232;
-// A pinned tab's tile shows only its favicon. In the sidebar, the tiles sit in a grid of this many columns.
+// A pinned tab's tile shows only its favicon. In the sidebar, the tiles sit in a grid of up to this many columns.
 static constexpr int PINNED_TAB_COLUMNS = 4;
 static constexpr int HORIZONTAL_PINNED_TAB_WIDTH = 44;
 // The line between the sidebar's pinned tiles and its other tabs, with the room around it.
@@ -2977,8 +2977,8 @@ TabBar::PinnedRegion TabBar::pinned_region_for(int pinned_count) const
         region.columns = 1;
         region.tile_width = bar_width;
     } else {
-        // The tiles stretch to fill each row.
-        region.columns = PINNED_TAB_COLUMNS;
+        // The tiles stretch to fill each row, and fewer tiles than a full row share its whole width.
+        region.columns = min(region.count, PINNED_TAB_COLUMNS);
         region.tile_width = bar_width / region.columns;
     }
 
